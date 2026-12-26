@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import type { HostToWebview, Phase, UiState } from '../src/shared/protocol';
 import { Composer } from './Composer';
 import { emptyStore, reduce, type Store } from './store';
@@ -12,10 +12,35 @@ export function App() {
   const listeners = useRef(new Set<Listener>());
 
   useEffect(() => {
+    // Live text comes as many small deltas. Rendering after each one makes the
+    // webview fall behind the agent, so deltas are applied together once per
+    // frame. A reconnect's reset waits with them, so resent text replaces the
+    // old without a blank frame. Any other message flushes the queue first,
+    // keeping the order.
+    let queued: HostToWebview[] = [];
+    let frame: number | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const flush = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      if (timer !== undefined) clearTimeout(timer);
+      frame = timer = undefined;
+      if (queued.length === 0) return;
+      const batch = queued;
+      queued = [];
+      setStore((s) => batch.reduce(reduce, s));
+    };
+    const schedule = () => {
+      if (frame !== undefined) return;
+      frame = requestAnimationFrame(flush);
+      // A hidden webview gets no frames: do not hold text back for long.
+      timer = setTimeout(flush, 100);
+    };
     const onMessage = (e: MessageEvent) => {
       const m = e.data as HostToWebview;
       if (!m || typeof m !== 'object' || typeof (m as { type?: unknown }).type !== 'string') return;
-      setStore((s) => reduce(s, m));
+      queued.push(m);
+      if (m.type === 'delta' || m.type === 'liveReset') schedule();
+      else flush();
       listeners.current.forEach((l) => l(m));
       if (m.type === 'state') {
         const patch: { chatId?: string; repoPath?: string } = {};
@@ -26,7 +51,11 @@ export function App() {
     };
     window.addEventListener('message', onMessage);
     send({ type: 'ready' });
-    return () => window.removeEventListener('message', onMessage);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      if (timer !== undefined) clearTimeout(timer);
+    };
   }, []);
 
   const onHostMessage = useCallback((fn: Listener) => {
@@ -58,7 +87,8 @@ export function App() {
   );
 }
 
-function Header({ state }: { state: UiState }) {
+// Memoized on `state`, which live text does not change.
+const Header = memo(function Header({ state }: { state: UiState }) {
   const [open, setOpen] = useState(false);
   return (
     <header className="header">
@@ -82,7 +112,7 @@ function Header({ state }: { state: UiState }) {
       {open && state.phase.kind === 'ready' && <ChatList state={state} close={() => setOpen(false)} />}
     </header>
   );
-}
+});
 
 function baseName(p: string): string {
   return p.split(/[\\/]/).filter(Boolean).pop() ?? p;
@@ -184,7 +214,7 @@ function ChatList({ state, close }: { state: UiState; close: () => void }) {
   );
 }
 
-function Banners({ state }: { state: UiState }) {
+const Banners = memo(function Banners({ state }: { state: UiState }) {
   const [hiddenNotice, setHiddenNotice] = useState<string | null>(null);
   return (
     <>
@@ -226,7 +256,7 @@ function Banners({ state }: { state: UiState }) {
       )}
     </>
   );
-}
+});
 
 function Waiting({ state }: { state: UiState }) {
   if (state.chat?.status !== 'queued') return null;

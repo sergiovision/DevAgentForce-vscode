@@ -43,3 +43,29 @@ export function renderMarkdown(text: string): string {
     ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|#)/i,
   });
 }
+
+/**
+ * Splits Markdown at blank lines outside fenced code. Text that only grows
+ * keeps every block but the last unchanged, so a streaming message can
+ * render finished blocks once and re-parse only the tail.
+ */
+export function splitBlocks(text: string): string[] {
+  const blocks: string[] = [];
+  let current: string[] = [];
+  let fence: { ch: string; len: number } | undefined;
+  for (const line of text.split('\n')) {
+    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (m && m[1]![0] === fence.ch && m[1]!.length >= fence.len && !m[2]!.trim()) fence = undefined;
+    } else if (m && !(m[1]![0] === '`' && m[2]!.includes('`'))) {
+      fence = { ch: m[1]![0]!, len: m[1]!.length };
+    } else if (!line.trim()) {
+      if (current.length) blocks.push(current.join('\n'));
+      current = [];
+      continue;
+    }
+    current.push(line);
+  }
+  blocks.push(current.join('\n'));
+  return blocks;
+}

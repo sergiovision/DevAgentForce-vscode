@@ -26,4 +26,12 @@ describe('Transcript', () => {
     expect(t.liveText('b', 'text')).toBeUndefined();
     expect(t.delta({ item_id: 'b', field: 'text', text: 'late' })).toBe(false);
   });
+
+  it('drops live text for an item that never arrived when the turn ends', () => {
+    const t = new Transcript();
+    t.delta({ item_id: 'ghost', field: 'text', text: 'lost' });
+    expect(t.liveText('ghost', 'text')).toBe('lost');
+    t.upsert({ seq: 1, id: 'end', type: 'turn_end', status: 'completed', data: {} });
+    expect(t.liveText('ghost', 'text')).toBeUndefined();
+  });
 });

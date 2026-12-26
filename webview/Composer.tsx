@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import type { HostToWebview, UiState } from '../src/shared/protocol';
 import { loadState, saveState, send } from './vscode';
 
@@ -31,7 +31,8 @@ function uriToPath(uri: string): string | null {
   }
 }
 
-export function Composer({ state, onHostMessage }: { state: UiState; onHostMessage: (fn: (m: HostToWebview) => void) => () => void }) {
+// Memoized: live text changes the store many times a second, but not `state`.
+export const Composer = memo(function Composer({ state, onHostMessage }: { state: UiState; onHostMessage: (fn: (m: HostToWebview) => void) => () => void }) {
   const [text, setText] = useState(() => loadState().draft ?? '');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -257,7 +258,7 @@ export function Composer({ state, onHostMessage }: { state: UiState; onHostMessa
           </button>
         )}
         <button type="button" className="primary" onClick={doSend} disabled={!canSend || sending || (!text.trim() && !state.chips.some((c) => c.kind === 'image'))}>
-          {sending ? 'Sending…' : busy ? 'Send' : 'Send'}
+          {sending ? 'Sending…' : 'Send'}
         </button>
       </div>
       {busy && !state.features.live_steering && (
@@ -267,7 +268,7 @@ export function Composer({ state, onHostMessage }: { state: UiState; onHostMessa
       )}
     </div>
   );
-}
+});
 
 function ModelPicker({ state }: { state: UiState }) {
   if (!state.options.length) return null;

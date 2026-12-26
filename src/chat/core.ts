@@ -138,6 +138,14 @@ export class ChatCore {
   private repo: { id: string; name: string; path: string } | null = null;
   private chat: Chat | null = null;
   private chats: Chat[] = [];
+  /**
+   * A chat created for a first message that then failed to send. There is no
+   * delete API, so it is unselected and reused by the next first message
+   * instead of creating another empty chat.
+   */
+  private emptyChat: Chat | undefined;
+  /** The address the open stream connects to. */
+  private streamOrigin: string | undefined;
   private readonly transcript = new Transcript();
   private stream: ChatStream | undefined;
   private connection: ConnectionState = 'closed';
@@ -370,6 +378,12 @@ export class ChatCore {
       this.chats = await backend.client.listChats(binding.repo.id);
       if (stale()) return;
       if (repoChanged || !this.chat) await this.restoreChat();
+      else if (this.chat && this.stream && this.streamOrigin !== backend.client.origin) {
+        // DevAgentForce came back on another address: the open stream would
+        // keep retrying the old one until it failed.
+        this.stopStream();
+        this.openStream(this.chat);
+      }
       if (stale()) return;
       this.setPhase({ kind: 'ready' });
       void this.updateAutoChip();
@@ -534,6 +548,7 @@ export class ChatCore {
       this.error = 'That chat belongs to another repository.';
       return this.emitState();
     }
+    if (String(this.emptyChat?.id) === chatId) this.emptyChat = undefined;
     this.fixedChatId = this.isTab ? chatId : undefined;
     if (!this.isTab) await this.env.storageSet(this.lastChatKey(), chatId);
     this.stopStream();
@@ -612,6 +627,7 @@ export class ChatCore {
       },
     }, { after: this.transcript.lastSeq });
     this.stream = stream;
+    this.streamOrigin = this.client.origin;
     void stream.start();
   }
 
@@ -665,10 +681,16 @@ export class ChatCore {
     const repo = this.repo;
     const localId = randomUUID();
     const pending: PendingMessage & { itemId?: string } = { localId, text, state: 'sending' };
+    let created: Chat | undefined;
     try {
       if (!this.chat) {
         const opt = buildPickerOptions(this.options, this.status).find((o) => o.key === this.selected && !o.locked && !o.disabled);
-        const c = await client.createChat(repo.id, this.selectionBody(opt?.selection));
+        const selection = this.selectionBody(opt?.selection);
+        const reuse = this.emptyChat && String(this.emptyChat.repo_id) === String(repo.id) ? this.emptyChat : undefined;
+        this.emptyChat = undefined;
+        const c = reuse ? await client.updateChat(reuse.id, selection) : await client.createChat(repo.id, selection);
+        created = c;
+        this.chats = this.chats.filter((x) => String(x.id) !== String(c.id));
         this.chats.unshift(c);
         this.chat = c;
         if (this.isTab) this.fixedChatId = String(c.id);
@@ -724,9 +746,22 @@ export class ChatCore {
     } catch (err) {
       this.pending = this.pending.filter((p) => p !== pending);
       const message = this.describeSendError(err);
+      if (created) await this.dropEmptyChat(created);
       this.emitState();
       reply(false, message);
     }
+  }
+
+  /** Undoes the selection of a chat created for a first message that failed, if nothing reached it. */
+  private async dropEmptyChat(c: Chat): Promise<void> {
+    if (this.chat !== c || this.transcript.size > 0) return;
+    this.stopStream();
+    this.chat = null;
+    this.chats = this.chats.filter((x) => x !== c);
+    this.emptyChat = c;
+    if (this.isTab) this.fixedChatId = undefined;
+    else await this.env.storageSet(this.lastChatKey(), undefined);
+    this.emitTranscript();
   }
 
   private describeSendError(err: unknown): string {

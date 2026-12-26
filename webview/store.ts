@@ -1,4 +1,4 @@
-import type { HostToWebview, UiState, ViewItem } from '../src/shared/protocol';
+import { isUnfinished, type HostToWebview, type UiState, type ViewItem } from '../src/shared/protocol';
 
 export interface Store {
   state: UiState | null;
@@ -32,7 +32,9 @@ export function reduce(store: Store, msg: HostToWebview): Store {
       for (const it of msg.items) {
         if (!items.has(it.id)) order = [...order, it.id];
         items.set(it.id, it);
-        if (!['in_progress', 'running', 'pending', 'streaming', 'started'].includes(it.status)) live.delete(it.id);
+        if (!isUnfinished(it)) live.delete(it.id);
+        // Live text for an item that never arrived is dropped when the turn ends.
+        if (it.type === 'turn_end') for (const id of live.keys()) if (!items.has(id)) live.delete(id);
       }
       return { ...store, items, order, live };
     }

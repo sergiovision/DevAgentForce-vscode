@@ -1,11 +1,7 @@
 import type { DeltaEvent, TranscriptItem } from '../api/types';
-import type { ViewItem } from '../shared/protocol';
+import { isUnfinished, type ViewItem } from '../shared/protocol';
 
-const UNFINISHED = new Set(['in_progress', 'running', 'pending', 'streaming', 'started']);
-
-export function isUnfinished(item: { status: string }): boolean {
-  return UNFINISHED.has(item.status);
-}
+export { isUnfinished };
 
 /**
  * Stored transcript items keyed by id, in first-seen order, plus live text
@@ -25,6 +21,9 @@ export class Transcript {
     this.items.set(item.id, item);
     if (item.seq > this.lastSeq) this.lastSeq = item.seq;
     if (!isUnfinished(item)) this.live.delete(item.id);
+    // Live text for an item that never arrived cannot be shown. Drop it when
+    // the turn ends, so it does not pile up until the next reconnect.
+    if (item.type === 'turn_end') for (const id of this.live.keys()) if (!this.items.has(id)) this.live.delete(id);
     return toView(item);
   }
 

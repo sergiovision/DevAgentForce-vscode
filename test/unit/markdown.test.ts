@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { renderMarkdown } from '../../webview/markdown';
+import { renderMarkdown, splitBlocks } from '../../webview/markdown';
 
 describe('renderMarkdown with hostile input', () => {
   const html = renderMarkdown(
@@ -41,5 +41,18 @@ describe('renderMarkdown with hostile input', () => {
     const code = doc.querySelector('.codeblock pre code');
     expect(code?.textContent).toContain('<script>alert(5)</script>');
     expect(doc.querySelector('.codeblock button.copy')).not.toBeNull();
+  });
+});
+
+describe('splitBlocks', () => {
+  it('splits at blank lines but keeps fenced code whole', () => {
+    const text = 'Intro\n\n```ts\na\n\nb\n```\n\nTail';
+    expect(splitBlocks(text)).toEqual(['Intro', '```ts\na\n\nb\n```', 'Tail']);
+  });
+
+  it('keeps earlier blocks unchanged as the text grows', () => {
+    const a = splitBlocks('One\n\nTw');
+    const b = splitBlocks('One\n\nTwo\n\nThr');
+    expect(b.slice(0, a.length - 1)).toEqual(a.slice(0, -1));
   });
 });

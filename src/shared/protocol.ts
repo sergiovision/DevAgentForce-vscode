@@ -237,3 +237,10 @@ export const PRO_INFO: Record<ProFeature, string> = {
   live_steering: 'Messages you send while the agent works reach it right away, so you can steer the running turn.',
   named_profiles: 'Pick a named rotation profile that chains several models and moves on when one is busy or fails.',
 };
+
+/** Item statuses that mean the item is still being written. Shared by the host and the webview. */
+export const UNFINISHED_STATUSES: ReadonlySet<string> = new Set(['in_progress', 'running', 'pending', 'streaming', 'started']);
+
+export function isUnfinished(item: { status: string }): boolean {
+  return UNFINISHED_STATUSES.has(item.status);
+}

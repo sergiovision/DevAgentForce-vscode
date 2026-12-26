@@ -44,6 +44,10 @@ export function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
  */
 export class ChatStream {
   private seq: number;
+  /** Items at or below this `seq` were loaded before the stream started. */
+  private readonly floor: number;
+  /** The newest `seq` seen for each item id, so a re-sent copy is dropped. */
+  private readonly seen = new Map<string, number>();
   private readonly stopper = new AbortController();
   private current: AbortController | undefined;
   private running = false;
@@ -58,6 +62,7 @@ export class ChatStream {
     opts: StreamOptions = {},
   ) {
     this.seq = opts.after ?? 0;
+    this.floor = this.seq;
     this.backoff = opts.backoff?.length ? opts.backoff : DEFAULT_BACKOFF;
     this.idleTimeoutMs = opts.idleTimeoutMs ?? 45_000;
     this.sleep = opts.sleep ?? defaultSleep;
@@ -113,7 +118,11 @@ export class ChatStream {
     this.running = false;
   }
 
-  /** Returns true when the connection opened (even if it dropped later). */
+  /**
+   * Returns true when the connection delivered at least one event (even if
+   * it dropped later). A server that accepts and closes at once does not
+   * count as healthy, so the backoff grows instead of retrying every 500 ms.
+   */
   private async connectOnce(): Promise<boolean> {
     const ctrl = new AbortController();
     this.current = ctrl;
@@ -131,12 +140,16 @@ export class ChatStream {
       idle = setTimeout(() => ctrl.abort(), this.idleTimeoutMs);
     };
     arm();
+    let healthy = false;
     try {
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
         arm();
-        for (const ev of parser.feed(decoder.decode(value, { stream: true }))) this.dispatch(ev);
+        for (const ev of parser.feed(decoder.decode(value, { stream: true }))) {
+          healthy = true;
+          this.dispatch(ev);
+        }
       }
     } catch {
       // dropped connection: reconnect
@@ -149,7 +162,7 @@ export class ChatStream {
         /* already closed */
       }
     }
-    return true;
+    return healthy;
   }
 
   private dispatch(ev: SseEvent): void {
@@ -162,8 +175,13 @@ export class ChatStream {
     const parsed = parseStreamEvent(ev.event, payload);
     if (!parsed) return;
     if (parsed.kind === 'item') {
-      if (parsed.item.seq <= this.seq) return; // already seen: no repeats
-      this.seq = parsed.item.seq;
+      // Dedupe per item, not by the highest seq: two writers can store items
+      // in one order and publish them in the other. Dropping the late one
+      // would hide a running message (and its live text) until it finished.
+      const { id, seq } = parsed.item;
+      if (seq <= this.floor || (this.seen.get(id) ?? 0) >= seq) return; // already seen: no repeats
+      this.seen.set(id, seq);
+      if (seq > this.seq) this.seq = seq;
     }
     this.handlers.onEvent(parsed);
   }

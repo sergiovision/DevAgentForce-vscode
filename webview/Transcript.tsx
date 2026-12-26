@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
-import type { PendingMessage, ViewItem } from '../src/shared/protocol';
-import { renderMarkdown } from './markdown';
+import { isUnfinished, type PendingMessage, type ViewItem } from '../src/shared/protocol';
+import { renderMarkdown, splitBlocks } from './markdown';
 import { send } from './vscode';
 
 const WINDOW = 150;
@@ -37,8 +37,25 @@ function onMarkdownClick(e: MouseEvent<HTMLDivElement>): void {
   }
 }
 
-function Markdown({ text }: { text: string }) {
-  return <div className="md" onClick={onMarkdownClick} dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }} />;
+const MarkdownBlock = memo(function MarkdownBlock({ text }: { text: string }) {
+  return <div className="mdblock" dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }} />;
+});
+
+/**
+ * While an item streams, finished blocks are rendered once (memoized on their
+ * text) and only the last, growing block is parsed again on each update.
+ * A finished item is rendered whole, so lists and links that span blocks
+ * come out exactly as Markdown defines them.
+ */
+function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  if (!streaming) return <div className="md" onClick={onMarkdownClick} dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }} />;
+  return (
+    <div className="md" onClick={onMarkdownClick}>
+      {splitBlocks(text).map((b, i) => (
+        <MarkdownBlock key={i} text={b} />
+      ))}
+    </div>
+  );
 }
 
 function formatDuration(ms: number | undefined): string | null {
@@ -61,7 +78,7 @@ function tokensLabel(v: unknown): string | null {
 
 const ItemView = memo(function ItemView({ item, live }: { item: ViewItem; live: Record<string, string> | undefined }) {
   const d = item.data;
-  const working = ['in_progress', 'running', 'pending', 'streaming', 'started'].includes(item.status);
+  const working = isUnfinished(item);
   switch (item.type) {
     case 'user_message': {
       const delivery = str(d.delivery);
@@ -86,7 +103,7 @@ const ItemView = memo(function ItemView({ item, live }: { item: ViewItem; live: 
     case 'assistant_message':
       return (
         <div className="item assistant" role="article" aria-label="Agent message" aria-busy={working}>
-          <Markdown text={field(item, live, 'text')} />
+          <Markdown text={field(item, live, 'text')} streaming={working} />
           {working && <span className="cursor" aria-hidden="true" />}
         </div>
       );
@@ -95,7 +112,7 @@ const ItemView = memo(function ItemView({ item, live }: { item: ViewItem; live: 
         <details className="item fold reasoning">
           <summary>{working ? 'Thinking…' : 'Reasoning'}</summary>
           <div className="foldbody">
-            <Markdown text={field(item, live, 'text')} />
+            <Markdown text={field(item, live, 'text')} streaming={working} />
           </div>
         </details>
       );
@@ -196,8 +213,24 @@ export function Transcript(props: {
   const start = Math.max(0, props.order.length - shown);
   const visible = props.order.slice(start);
 
+  // Screen readers hear a short status, not every streamed change to the log.
+  const working = props.order.some((id) => {
+    const it = props.items.get(id);
+    return it !== undefined && isUnfinished(it);
+  });
+  const wasWorking = useRef(false);
+  const [announce, setAnnounce] = useState('');
+  useEffect(() => {
+    if (working && !wasWorking.current) setAnnounce('The agent is working…');
+    else if (!working && wasWorking.current) setAnnounce('The agent finished.');
+    wasWorking.current = working;
+  }, [working]);
+
   return (
-    <div className="transcript" ref={scroller} onScroll={onScroll} role="log" aria-live="polite" aria-label="Chat transcript">
+    <div className="transcript" ref={scroller} onScroll={onScroll} role="log" aria-live="off" aria-label="Chat transcript">
+      <div className="sr-only" role="status" aria-live="polite">
+        {announce}
+      </div>
       {start > 0 && (
         <button type="button" className="secondary earlier" onClick={() => setShown((n) => n + WINDOW)}>
           Show {Math.min(start, WINDOW)} earlier

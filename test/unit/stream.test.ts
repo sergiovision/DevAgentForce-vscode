@@ -58,6 +58,45 @@ function follow(client: ApiClient, chatId: string | number, opts: { after?: numb
 }
 
 describe('ChatStream', () => {
+  it('keeps an item published after a newer one, and drops stale copies', async () => {
+    const sse = [
+      'event: item\ndata: {"seq":5,"id":"tool","type":"tool_call","status":"running","data":{}}\n\n',
+      // Stored before the tool call, published after it.
+      'event: item\ndata: {"seq":4,"id":"text","type":"assistant_message","status":"running","data":{}}\n\n',
+      'event: delta\ndata: {"item_id":"text","field":"text","text":"Hello"}\n\n',
+      'event: item\ndata: {"seq":6,"id":"text","type":"assistant_message","status":"completed","data":{"text":"Hello"}}\n\n',
+      // A stale copy of an item already seen at a newer seq.
+      'event: item\ndata: {"seq":4,"id":"text","type":"assistant_message","status":"running","data":{}}\n\n',
+    ].join('');
+    const fetchImpl = async () =>
+      new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(sse)); } }), {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    const client = new ApiClient({ baseUrl: 'http://127.0.0.1:1', fetch: fetchImpl });
+    const f = follow(client, 1);
+    await until(() => f.events.filter((e) => e.kind === 'item').length >= 3);
+    await new Promise((r) => setTimeout(r, 20));
+    const items = f.events.flatMap((e) => (e.kind === 'item' ? [`${e.item.id}@${e.item.seq}`] : []));
+    expect(items).toEqual(['tool@5', 'text@4', 'text@6']);
+    expect(f.s.lastSeq).toBe(6);
+    expect(f.t.get('text')?.data.text).toBe('Hello');
+    f.s.dispose();
+  });
+
+  it('backs off when the server accepts and closes at once', async () => {
+    let calls = 0;
+    const fetchImpl = async () => {
+      calls++;
+      return new Response(new ReadableStream({ start(c) { c.close(); } }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    };
+    const client = new ApiClient({ baseUrl: 'http://127.0.0.1:1', fetch: fetchImpl });
+    const f = follow(client, 1);
+    await until(() => f.states.includes('offline'));
+    expect(calls).toBeGreaterThanOrEqual(2);
+    f.s.dispose();
+  });
+
   it('receives state, items and live text', async () => {
     const { client, chat } = await setup();
     const f = follow(client, chat.id);

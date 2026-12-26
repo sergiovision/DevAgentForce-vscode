@@ -37,6 +37,7 @@ function ui(over: Partial<UiState> = {}): UiState {
 
 let root: Root;
 let host: HTMLDivElement;
+const nextFrame = () => act(() => new Promise<void>((r) => setTimeout(r, 120)));
 const deliver = (m: HostToWebview) => act(() => window.dispatchEvent(new MessageEvent('message', { data: m })));
 
 beforeEach(async () => {
@@ -107,13 +108,27 @@ describe('chat panel', () => {
     expect(w.textContent).toContain('Pro can run several chats');
   });
 
-  it('renders agent Markdown sanitized and live deltas', () => {
+  it('renders agent Markdown sanitized and live deltas', async () => {
     deliver({ type: 'state', state: ui() });
     deliver({ type: 'transcriptReset', items: [{ id: 'a', type: 'assistant_message', status: 'in_progress', data: { text: '' } }] });
     deliver({ type: 'delta', itemId: 'a', field: 'text', text: 'Hi <img src=x onerror=alert(1)> **there**' });
+    await nextFrame();
     const md = host.querySelector('.md')!;
     expect(md.querySelector('img')).toBeNull();
     expect(md.querySelector('strong')?.textContent).toBe('there');
+  });
+
+  it('applies a burst of deltas together, in order, before the next item', async () => {
+    deliver({ type: 'state', state: ui() });
+    deliver({ type: 'transcriptReset', items: [{ id: 'a', type: 'assistant_message', status: 'in_progress', data: { text: '' } }] });
+    for (const t of ['one ', 'two ', 'three']) deliver({ type: 'delta', itemId: 'a', field: 'text', text: t });
+    await nextFrame();
+    expect(host.querySelector('.md')?.textContent).toContain('one two three');
+    deliver({ type: 'delta', itemId: 'a', field: 'text', text: ' four' });
+    // A non-delta message flushes queued text first, so nothing is lost or reordered.
+    deliver({ type: 'items', items: [{ id: 'b', type: 'notice', status: 'completed', data: { text: 'next' } }] });
+    expect(host.querySelector('.md')?.textContent).toContain('one two three four');
+    expect(host.querySelector('.item.notice')?.textContent).toBe('next');
   });
 
   it('every button has an accessible name', () => {
