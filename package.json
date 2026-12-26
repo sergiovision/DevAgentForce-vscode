@@ -1,0 +1,242 @@
+{
+  "name": "devagentforce",
+  "displayName": "DevAgentForce",
+  "description": "Chat with the coding agents of your local DevAgentForce installation, right inside VS Code.",
+  "version": "0.1.0",
+  "publisher": "capitaltools",
+  "license": "MIT",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#1E3A6E",
+    "theme": "dark"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sergiovision/DevAgentForce-vscode.git"
+  },
+  "bugs": {
+    "url": "https://github.com/sergiovision/DevAgentForce-vscode/issues"
+  },
+  "homepage": "https://capitaltools.app/devagentforce",
+  "pricing": "Free",
+  "engines": {
+    "vscode": "^1.106.0"
+  },
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "keywords": [
+    "agent",
+    "ai",
+    "chat",
+    "coding agent",
+    "devagentforce"
+  ],
+  "extensionKind": [
+    "ui"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Sending messages and starting DevAgentForce are disabled until you trust the workspace, because agents edit files and run commands in it.",
+      "restrictedConfigurations": [
+        "devagentforce.autoStart",
+        "devagentforce.autoSave",
+        "devagentforce.attachOpenFile"
+      ]
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "Agents need a folder on this machine."
+    }
+  },
+  "contributes": {
+    "viewsContainers": {
+      "secondarySidebar": [
+        {
+          "id": "devagentforce",
+          "title": "DevAgentForce",
+          "icon": "media/sidebar.svg"
+        }
+      ]
+    },
+    "views": {
+      "devagentforce": [
+        {
+          "type": "webview",
+          "id": "devagentforce.chatView",
+          "name": "Chat",
+          "icon": "media/sidebar.svg"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "devagentforce.openChat",
+        "title": "Open Chat",
+        "category": "DevAgentForce",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "devagentforce.newChat",
+        "title": "New Chat",
+        "category": "DevAgentForce",
+        "icon": "$(add)"
+      },
+      {
+        "command": "devagentforce.openInEditorTab",
+        "title": "Open in Editor Tab",
+        "category": "DevAgentForce",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "devagentforce.stop",
+        "title": "Stop",
+        "category": "DevAgentForce",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "devagentforce.addToChat",
+        "title": "Add to DevAgentForce Chat",
+        "category": "DevAgentForce"
+      },
+      {
+        "command": "devagentforce.connect",
+        "title": "Connect",
+        "category": "DevAgentForce"
+      },
+      {
+        "command": "devagentforce.disconnect",
+        "title": "Disconnect",
+        "category": "DevAgentForce"
+      },
+      {
+        "command": "devagentforce.start",
+        "title": "Start DevAgentForce",
+        "category": "DevAgentForce"
+      },
+      {
+        "command": "devagentforce.showLogs",
+        "title": "Show Logs",
+        "category": "DevAgentForce"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "devagentforce.newChat",
+          "when": "view == devagentforce.chatView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "devagentforce.openInEditorTab",
+          "when": "view == devagentforce.chatView",
+          "group": "navigation@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "devagentforce.addToChat",
+          "when": "resourceScheme == file",
+          "group": "devagentforce@1"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "devagentforce.addToChat",
+          "when": "resourceScheme == file",
+          "group": "devagentforce@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "devagentforce.addToChat",
+          "when": "editorIsOpen"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "devagentforce.addToChat",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "editorTextFocus"
+      }
+    ],
+    "configuration": {
+      "title": "DevAgentForce",
+      "properties": {
+        "devagentforce.url": {
+          "type": "string",
+          "default": "http://127.0.0.1:3200",
+          "scope": "machine",
+          "markdownDescription": "Address of the local DevAgentForce. Only loopback addresses (`127.0.0.1`, `localhost`, `::1`) are accepted."
+        },
+        "devagentforce.launcherPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Full path of the DevAgentForce launcher. Leave empty to find it automatically."
+        },
+        "devagentforce.autoStart": {
+          "type": "boolean",
+          "default": true,
+          "description": "Start DevAgentForce when you open the chat or send a message and it is not running."
+        },
+        "devagentforce.autoSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Save changed files in the bound repository before sending a message, so the agent sees them."
+        },
+        "devagentforce.attachOpenFile": {
+          "type": "boolean",
+          "default": true,
+          "description": "Attach the open file, or the selection, to the message as a removable chip."
+        },
+        "devagentforce.sendWithModifierEnter": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Send with `Ctrl+Enter` (`Cmd+Enter` on macOS). Plain `Enter` then adds a line."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p webview/tsconfig.json --noEmit && tsc -p test/tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:integration": "node scripts/build.mjs && node scripts/build-tests.mjs && node out/test/integration/runTest.js",
+    "mock-server": "node --experimental-strip-types test/mock-server/cli.ts",
+    "package": "node scripts/build.mjs --production && vsce package --no-dependencies --out devagentforce.vsix && node scripts/check-vsix.mjs devagentforce.vsix",
+    "vscode:prepublish": "node scripts/build.mjs --production"
+  },
+  "dependencies": {
+    "dompurify": "^3.3.1",
+    "markdown-it": "^14.1.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "@types/markdown-it": "^14.1.2",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@types/vscode": "~1.106.1",
+    "@vscode/test-electron": "^4.0.0",
+    "@vscode/vsce": "^3.6.0",
+    "esbuild": "^0.25.0",
+    "eslint": "^9.39.0",
+    "jsdom": "^26.1.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.46.0",
+    "vitest": "^3.2.4"
+  }
+}

@@ -1,0 +1,12 @@
+**
+!package.json
+!README.md
+!CHANGELOG.md
+!LICENSE
+!SECURITY.md
+!media/icon.png
+!media/sidebar.svg
+!dist/extension.js
+!dist/webview/main.js
+!dist/webview/main.css
+!dist/**/*.LEGAL.txt
