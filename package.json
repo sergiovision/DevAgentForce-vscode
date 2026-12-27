@@ -232,12 +232,17 @@
     "@types/react-dom": "^19.2.0",
     "@types/vscode": "~1.106.1",
     "@vscode/test-electron": "^4.0.0",
-    "@vscode/vsce": "^3.6.0",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.25.0",
     "eslint": "^9.39.0",
-    "jsdom": "^26.1.0",
+    "jsdom": "^28.1.0",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.46.0",
-    "vitest": "^3.2.4"
+    "vitest": "^4.1.12"
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "^11.0.8"
+    }
   }
 }

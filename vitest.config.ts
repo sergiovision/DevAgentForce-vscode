@@ -9,5 +9,5 @@ export default defineConfig({
     // React's test helpers exist only in its development build.
     env: { NODE_ENV: 'test' },
   },
-  esbuild: { jsx: 'automatic' },
+  oxc: { jsx: { runtime: 'automatic' } },
 });
