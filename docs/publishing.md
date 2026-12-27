@@ -1,6 +1,8 @@
 # Publishing
 
-The release workflow builds the `.vsix` on every version tag. Publishing to the marketplaces waits for a manual approval. Nothing here publishes automatically.
+The release workflow builds the `.vsix` on every version tag. Nothing here publishes automatically.
+
+> **Currently disabled:** the `marketplace` and `openvsx` jobs were removed from `release.yml` until the publisher and tokens below are set up. The workflow only builds the `.vsix` and attaches it to a draft GitHub release. To publish to the marketplaces again, add those jobs back and create both environments with required reviewers.
 
 ## 1. Create the `capitaltools` publisher (once)
 
@@ -52,8 +54,8 @@ npx ovsx publish devagentforce.vsix -p "$OVSX_PAT"
 1. Update `version` in `package.json` and the `CHANGELOG.md` entry.
 2. Run the checks: `npm run lint && npm run typecheck && npm test && npm run package`.
 3. Tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
-4. The **Release** workflow builds and checks the `.vsix`, attaches it to a draft GitHub release, then waits for approval on `marketplace` and `openvsx`.
-5. Approve each environment in the workflow run to publish.
+4. The **Release** workflow builds and checks the `.vsix`, attaches it to a draft GitHub release. Publish the draft with `gh release edit vX.Y.Z --draft=false`.
+5. Once the marketplace jobs are added back, approve each environment in the workflow run to publish.
 
 ## Marketplace readiness checklist
 
