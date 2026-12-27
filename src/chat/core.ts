@@ -3,7 +3,8 @@ import type { ApiClient } from '../api/client';
 import { ApiError, OfflineError, RoutesMissingError } from '../api/errors';
 import { isLoopbackUrl } from '../api/loopback';
 import { ChatStream, type ConnectionState } from '../api/stream';
-import { SUPPORTED_API_VERSION, type Chat, type ClientOptions, type ClientStatus, type ContextEntry, type StreamEvent } from '../api/types';
+import { checkCompatibility, EXTENSION_RELEASES_URL, SERVER_DOWNLOAD_URL, type UpdateTarget } from '../api/compat';
+import { type Chat, type ClientOptions, type ClientStatus, type ContextEntry, type StreamEvent } from '../api/types';
 import type { PairOutcome } from '../pairing/pairing';
 import type { Binding } from '../repo/binding';
 import { rankFiles } from '../repo/git';
@@ -51,6 +52,8 @@ export type Activity = 'offline' | 'connected' | 'working' | 'waiting' | 'idle';
 /** Everything the chat needs from VS Code and the machine. Lets the core run in unit tests. */
 export interface ChatEnv {
   readonly clientName: string;
+  /** This extension's version, from its package.json. */
+  readonly extensionVersion: string;
   trusted(): boolean;
   unsupportedReason(): string | undefined;
   settings(): CoreSettings;
@@ -75,6 +78,8 @@ export interface ChatEnv {
   storageSet(key: string, value: unknown): Promise<void>;
   report(activity: Activity): void;
   log(line: string): void;
+  /** Tells the user, once per session, that the extension or DevAgentForce needs an update. */
+  notifyUpdate(target: UpdateTarget, message: string): void;
 }
 
 export interface CoreInit {
@@ -317,6 +322,12 @@ export class ChatCore {
           await this.refresh(true);
         }
         return;
+      case 'updateExtension':
+        await this.env.openExternal(EXTENSION_RELEASES_URL);
+        return;
+      case 'updateServer':
+        await this.env.openExternal(SERVER_DOWNLOAD_URL);
+        return;
       case 'upgrade':
         if (this.status?.upgrade_url && /^https?:\/\//i.test(this.status.upgrade_url)) await this.env.openExternal(this.status.upgrade_url);
         return;
@@ -364,11 +375,10 @@ export class ChatCore {
     try {
       await this.loadStatus();
       if (stale()) return;
-      if (this.status && this.status.api_version > SUPPORTED_API_VERSION) {
-        return this.setPhase({
-          kind: 'update_extension',
-          message: `DevAgentForce ${this.status.version} speaks a newer editor API (version ${this.status.api_version}). Update the DevAgentForce extension.`,
-        });
+      const compat = this.status ? checkCompatibility(this.status, this.env.extensionVersion) : { ok: true as const };
+      if (!compat.ok) {
+        this.stopStream();
+        return this.needsUpdate(compat.update, compat.message);
       }
       this.options = await backend.client.options();
       if (stale()) return;
@@ -413,9 +423,15 @@ export class ChatCore {
     }
   }
 
+  private needsUpdate(target: UpdateTarget, message: string): void {
+    this.env.log(`Version mismatch: ${message}`);
+    this.env.notifyUpdate(target, message);
+    this.setPhase({ kind: target === 'extension' ? 'update_extension' : 'update_server', message });
+  }
+
   private handleLoadError(err: unknown): void {
     if (err instanceof RoutesMissingError) {
-      return this.setPhase({ kind: 'update_server', message: 'This DevAgentForce does not have the editor routes yet. Update DevAgentForce to use it from VS Code.' });
+      return this.needsUpdate('server', 'This DevAgentForce does not have the editor routes yet. Update DevAgentForce to use it from VS Code.');
     }
     if (err instanceof ApiError && err.isUnauthorized) {
       this.unauthorized = true;

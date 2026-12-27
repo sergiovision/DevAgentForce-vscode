@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { ApiClient } from '../api/client';
+import { EXTENSION_RELEASES_URL, SERVER_DOWNLOAD_URL, type UpdateTarget } from '../api/compat';
 import { isLoopbackUrl } from '../api/loopback';
 import type { Backend } from '../backend/backend';
 import { coreSettings } from '../config';
@@ -25,6 +26,8 @@ export interface EnvDeps {
   report(id: number, activity: Activity): void;
   openInTab(chatId: string | undefined, repoPath: string | undefined): void;
   showLogs(): void;
+  /** This extension's version, from its package.json. */
+  extensionVersion: string;
   /** Integration tests: do not open the approval page in the real browser. */
   testMode?: boolean;
 }
@@ -54,10 +57,30 @@ export async function editorContext(repoRoot: string, auto: boolean): Promise<Co
 
 let nextId = 1;
 
+/** Messages already shown this session; every chat panel checks versions, the user hears it once. */
+const notified = new Set<string>();
+
+/** A notification that the extension or DevAgentForce needs an update, with a button to get it. */
+export function notifyUpdate(target: UpdateTarget, message: string, testMode = false): void {
+  if (notified.has(message)) return;
+  notified.add(message);
+  if (testMode) return;
+  const get = target === 'extension' ? 'Update extension' : 'Download DevAgentForce';
+  const url = target === 'extension' ? EXTENSION_RELEASES_URL : SERVER_DOWNLOAD_URL;
+  void vscode.window.showWarningMessage(message, get, 'Retry').then((pick) => {
+    if (pick === get) void vscode.env.openExternal(vscode.Uri.parse(url, true));
+    if (pick === 'Retry') {
+      notified.delete(message);
+      void vscode.commands.executeCommand('devagentforce.start');
+    }
+  });
+}
+
 export function createEnv(deps: EnvDeps): ChatEnv {
   const id = nextId++;
   return {
     clientName: `VS Code on ${os.hostname()}`,
+    extensionVersion: deps.extensionVersion,
     trusted: () => vscode.workspace.isTrusted,
     unsupportedReason,
     settings: coreSettings,
@@ -129,5 +152,6 @@ export function createEnv(deps: EnvDeps): ChatEnv {
     },
     report: (activity) => deps.report(id, activity),
     log: (line) => deps.log.info(line),
+    notifyUpdate: (target, message) => notifyUpdate(target, message, deps.testMode),
   };
 }

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.2
 
 Connection fixes.
 
@@ -11,6 +11,7 @@ Connection fixes.
 - The panel recovers by itself while DevAgentForce is still starting, and reconnects at once when the window gets focus.
 - Finds DevAgentForce when it starts on another port, ignores other programs on its port, and gives up on a server that never answers.
 - The status bar shows offline when the editor is not accepted or the stream is down.
+- Checks which DevAgentForce it works with. When DevAgentForce is older than this extension needs (2.0.278), or DevAgentForce needs a newer extension or editor API, a notification and the panel say which one to update, with **Update extension** / **Download DevAgentForce** and **Retry**. A newer DevAgentForce that still serves this editor API keeps working.
 - Task keys are named after the first message (`VSC-DAF-C-FIX-LOGIN-1`). Needs a DevAgentForce with the same change; older ones ignore it.
 
 ## 0.1.0 — unreleased

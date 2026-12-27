@@ -145,7 +145,9 @@ export type WebviewToHost =
         | 'initRepo'
         | 'refresh'
         | 'upgrade'
-        | 'openApprove';
+        | 'openApprove'
+        | 'updateExtension'
+        | 'updateServer';
     }
   | { type: 'pickFolder'; path: string };
 
@@ -165,6 +167,8 @@ const ACTIONS = new Set([
   'refresh',
   'upgrade',
   'openApprove',
+  'updateExtension',
+  'updateServer',
 ]);
 const FEATURES = new Set<ProFeature>(['subscription_billing', 'parallel_chats', 'live_steering', 'named_profiles']);
 

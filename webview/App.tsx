@@ -300,11 +300,22 @@ function PhaseView({ phase, state }: { phase: Phase; state: UiState }) {
         </div>
       );
     case 'unsupported':
-    case 'update_extension':
-    case 'update_server':
       return (
         <div className="center">
           <p>{phase.message}</p>
+        </div>
+      );
+    case 'update_extension':
+    case 'update_server':
+      return (
+        <div className="center card" role="alert">
+          <p>{phase.message}</p>
+          <div className="row">
+            <Action action={phase.kind === 'update_extension' ? 'updateExtension' : 'updateServer'} primary>
+              {phase.kind === 'update_extension' ? 'Update extension' : 'Download DevAgentForce'}
+            </Action>
+            <Action action="refresh">Retry</Action>
+          </div>
         </div>
       );
     case 'not_installed':

@@ -28,6 +28,10 @@ export interface PairStartResponse {
 
 export interface ClientStatus {
   api_version: number;
+  /** The oldest editor API the server still serves; absent on older servers. */
+  min_api_version?: number;
+  /** The oldest extension the server works with; absent on older servers. */
+  min_extension_version?: string;
   version: string;
   edition: string;
   worker_ok: boolean;

@@ -1,5 +1,7 @@
 import { promises as fs } from 'node:fs';
 import * as vscode from 'vscode';
+import { MIN_API_VERSION, MIN_SERVER_VERSION } from './api/compat';
+import { SUPPORTED_API_VERSION } from './api/types';
 import { Backend } from './backend/backend';
 import type { ChatCore } from './chat/core';
 import { ChatTabs, ChatViewProvider, TAB_TYPE, VIEW_ID, type CoreRegistry } from './chat/hosts';
@@ -17,6 +19,7 @@ export interface TestingApi {
 
 export function activate(context: vscode.ExtensionContext): { testing?: TestingApi } {
   const log = new Logger();
+  const extensionVersion = String((context.extension.packageJSON as { version?: unknown }).version ?? '0.0.0');
   const cores = new Set<ChatCore>();
   const tokens = new TokenStore(context.secrets, () => {
     for (const c of cores) void c.credentialsChanged();
@@ -54,6 +57,7 @@ export function activate(context: vscode.ExtensionContext): { testing?: TestingA
       report: (id, a) => status.report(id, a),
       openInTab: (chatId, repoPath) => tabsRef.current?.open(chatId, repoPath),
       showLogs,
+      extensionVersion,
       testMode: context.extensionMode === vscode.ExtensionMode.Test,
     });
   const view = new ChatViewProvider(context.extensionUri, makeEnv, registry);
@@ -160,7 +164,9 @@ export function activate(context: vscode.ExtensionContext): { testing?: TestingA
     }),
     { dispose: () => cores.forEach((c) => c.dispose()) },
   );
-  log.info('DevAgentForce extension activated.');
+  log.info(
+    `DevAgentForce extension ${extensionVersion} activated. Works with DevAgentForce ${MIN_SERVER_VERSION} or newer, editor API ${MIN_API_VERSION}–${SUPPORTED_API_VERSION}.`,
+  );
   // Hooks for the integration tests only; nothing is exported in normal use.
   return context.extensionMode === vscode.ExtensionMode.Test ? { testing: { cores: () => [...cores], machineSettings } } : {};
 }

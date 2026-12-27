@@ -45,9 +45,11 @@ function harness(opts: { trusted?: boolean; editor?: ContextCandidate; approve?:
   const store = new Map<string, unknown>();
   const opened: string[] = [];
   const external: string[] = [];
+  const notices: { target: string; message: string }[] = [];
   const client = new ApiClient({ baseUrl: mock.url, token: async () => token });
   const env: ChatEnv = {
     clientName: 'test',
+    extensionVersion: '1.0.0',
     trusted: () => opts.trusted ?? true,
     unsupportedReason: () => undefined,
     settings: () => ({ autoStart: true, autoSave: true, attachOpenFile: true, sendWithModifierEnter: false }),
@@ -83,12 +85,13 @@ function harness(opts: { trusted?: boolean; editor?: ContextCandidate; approve?:
     },
     report: (a) => void activity.push(a),
     log: () => undefined,
+    notifyUpdate: (target, message) => void notices.push({ target, message }),
   };
   const core = new ChatCore(env, { isTab: false, retryMs: 20 });
   cores.push(core);
   core.attach((m) => posted.push(JSON.parse(JSON.stringify(m)) as HostToWebview));
   const state = (): UiState => (posted.filter((m) => m.type === 'state').at(-1) as { state: UiState }).state;
-  return { core, posted, state, opened, external, getToken: () => token, setToken: (t: string | undefined) => { token = t; }, activity };
+  return { core, posted, state, opened, external, notices, getToken: () => token, setToken: (t: string | undefined) => { token = t; }, activity };
 }
 
 async function connectAndBind(h: ReturnType<typeof harness>) {
@@ -329,5 +332,43 @@ describe('ChatCore connection', () => {
     await connectAndBind(h);
     await h.core.handle({ type: 'send', requestId: 1, text: 'Fix the login page' });
     expect(mock.requests.find((r) => r.path === '/api/client/chats' && r.method === 'POST')?.body).toMatchObject({ title_hint: 'Fix the login page' });
+  });
+
+  describe('version compatibility', () => {
+    const restart = async (opts: Parameters<typeof startMockServer>[0]) => {
+      await mock.close();
+      mock = await startMockServer({ tickMs: 5, edition: 'free', ...opts });
+    };
+    const connect = async (h: ReturnType<typeof harness>) => {
+      await h.core.handle({ type: 'ready' });
+      await h.core.handle({ type: 'action', action: 'connect' });
+    };
+
+    it('asks to update DevAgentForce when it is older than the extension needs, and links the download', async () => {
+      await restart({ serverVersion: '2.0.100' });
+      const h = harness();
+      await connect(h);
+      await until(() => h.state().phase.kind === 'update_server');
+      expect(h.notices).toEqual([{ target: 'server', message: expect.stringContaining('needs DevAgentForce 2.0.278 or newer') }]);
+      await h.core.handle({ type: 'action', action: 'updateServer' });
+      expect(h.external).toContain('https://capitaltools.app/devagentforce');
+    });
+
+    it('asks to update the extension when DevAgentForce needs a newer one, and links the release', async () => {
+      await restart({ minExtensionVersion: '1.2.0' });
+      const h = harness();
+      await connect(h);
+      await until(() => h.state().phase.kind === 'update_extension');
+      expect(h.notices[0]).toEqual({ target: 'extension', message: expect.stringContaining('needs DevAgentForce extension 1.2.0 or newer') });
+      await h.core.handle({ type: 'action', action: 'updateExtension' });
+      expect(h.external.some((u) => u.includes('DevAgentForce-vscode/releases'))).toBe(true);
+    });
+
+    it('works with a newer DevAgentForce that still serves this editor API', async () => {
+      await restart({ apiVersion: 2, minApiVersion: 1, serverVersion: '3.0.0' });
+      const h = harness();
+      await connectAndBind(h);
+      expect(h.notices).toEqual([]);
+    });
   });
 });

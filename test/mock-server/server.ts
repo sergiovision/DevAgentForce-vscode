@@ -24,6 +24,12 @@ export interface MockOptions {
   /** Write a file into the repository on each turn. */
   writeFiles?: boolean;
   apiVersion?: number;
+  /** The oldest editor API served; omitted from the status when unset, as on older servers. */
+  minApiVersion?: number | null;
+  /** The oldest extension served; omitted from the status when unset. */
+  minExtensionVersion?: string | null;
+  /** The DevAgentForce version reported. */
+  serverVersion?: string;
   /** Pretend to be an older DevAgentForce without editor routes. */
   noEditorRoutes?: boolean;
 }
@@ -93,6 +99,9 @@ export class MockDevAgentForce {
       pingMs: opts.pingMs ?? 15_000,
       writeFiles: opts.writeFiles ?? true,
       apiVersion: opts.apiVersion ?? 1,
+      minApiVersion: opts.minApiVersion ?? null,
+      minExtensionVersion: opts.minExtensionVersion ?? null,
+      serverVersion: opts.serverVersion ?? '2.0.278-mock',
       noEditorRoutes: opts.noEditorRoutes ?? false,
     };
   }
@@ -161,7 +170,7 @@ export class MockDevAgentForce {
     this.requests.push({ method: req.method ?? 'GET', path: p + url.search, auth, body: body instanceof Buffer ? '<binary>' : body });
 
     if (p === '/api/version' && req.method === 'GET') {
-      return this.json(res, 200, { web: { semver: '2.0.0-mock', edition: this.opts.edition } });
+      return this.json(res, 200, { web: { semver: this.opts.serverVersion, edition: this.opts.edition } });
     }
     if (p.startsWith('/__mock/')) return this.control(p, body, res);
     const fault = this.faults.find((f) => f.left > 0 && (typeof f.match === 'string' ? f.match === p : f.match.test(p)));
@@ -361,7 +370,9 @@ export class MockDevAgentForce {
     const pro = this.opts.edition === 'pro';
     return {
       api_version: this.opts.apiVersion,
-      version: '2.0.0-mock',
+      ...(this.opts.minApiVersion !== null ? { min_api_version: this.opts.minApiVersion } : {}),
+      ...(this.opts.minExtensionVersion !== null ? { min_extension_version: this.opts.minExtensionVersion } : {}),
+      version: this.opts.serverVersion,
       edition: this.opts.edition,
       worker_ok: this.workerOk,
       limits: { parallel_chats: pro ? 4 : 1 },
