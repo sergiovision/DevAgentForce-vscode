@@ -13,7 +13,20 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      # The repository uses SHA-256 object format; actions/checkout only
+      # understands SHA-1 (40-char) commit ids and initialises a SHA-1 repo,
+      # so the fetch fails with "couldn't find remote ref <64-char sha>".
+      - name: Checkout (SHA-256 repository)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic ${auth}" \
+            fetch --no-tags --depth=1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
+          git checkout --force --detach FETCH_HEAD
       - uses: actions/setup-node@v4
         with:
           node-version: 22
