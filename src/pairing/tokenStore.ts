@@ -13,15 +13,22 @@ interface Stored {
  */
 export class TokenStore {
   private cache: Stored | null | undefined;
+  /** Counts changes, so a read that one overtook is not cached. */
+  private version = 0;
 
-  constructor(private readonly secrets: vscode.SecretStorage) {
+  /** `onChange` runs when this or another window connected or disconnected. */
+  constructor(private readonly secrets: vscode.SecretStorage, onChange: () => void = () => undefined) {
     secrets.onDidChange((e) => {
-      if (e.key === KEY) this.cache = undefined; // another window connected or disconnected
+      if (e.key !== KEY) return;
+      this.version++;
+      this.cache = undefined;
+      onChange();
     });
   }
 
   private async load(): Promise<Stored | null> {
     if (this.cache !== undefined) return this.cache;
+    const version = this.version;
     const raw = await this.secrets.get(KEY);
     let parsed: Stored | null = null;
     if (raw) {
@@ -32,7 +39,7 @@ export class TokenStore {
         parsed = null;
       }
     }
-    this.cache = parsed;
+    if (version === this.version) this.cache = parsed;
     return parsed;
   }
 
@@ -43,11 +50,13 @@ export class TokenStore {
   }
 
   async set(origin: string, token: string): Promise<void> {
+    this.version++;
     this.cache = { origin, token };
-    await this.secrets.store(KEY, JSON.stringify(this.cache));
+    await this.secrets.store(KEY, JSON.stringify({ origin, token }));
   }
 
   async clear(): Promise<void> {
+    this.version++;
     this.cache = null;
     await this.secrets.delete(KEY);
   }

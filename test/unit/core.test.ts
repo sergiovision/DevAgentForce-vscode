@@ -38,8 +38,9 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function harness(opts: { trusted?: boolean; editor?: ContextCandidate } = {}) {
+function harness(opts: { trusted?: boolean; editor?: ContextCandidate; approve?: boolean } = {}) {
   let token: string | undefined;
+  const activity: string[] = [];
   const posted: HostToWebview[] = [];
   const store = new Map<string, unknown>();
   const opened: string[] = [];
@@ -53,7 +54,7 @@ function harness(opts: { trusted?: boolean; editor?: ContextCandidate } = {}) {
     backend: async () => ({ kind: 'ready', client }),
     hasToken: async () => !!token,
     pair: async (c, onCode, signal) => {
-      const r = await pair(c, { clientName: 'test', onCode, signal, sleep: (_ms, s) => new Promise((res) => { mock.approveAll(); const t = setTimeout(res, 5); s.addEventListener('abort', () => { clearTimeout(t); res(); }); }) });
+      const r = await pair(c, { clientName: 'test', onCode, signal, sleep: (_ms, s) => new Promise((res) => { if (opts.approve !== false) mock.approveAll(); const t = setTimeout(res, 5); s.addEventListener('abort', () => { clearTimeout(t); res(); }); }) });
       if (r.kind === 'approved') token = r.token;
       return r;
     },
@@ -80,14 +81,14 @@ function harness(opts: { trusted?: boolean; editor?: ContextCandidate } = {}) {
     storageSet: async (k, v) => {
       store.set(k, v);
     },
-    report: () => undefined,
+    report: (a) => void activity.push(a),
     log: () => undefined,
   };
-  const core = new ChatCore(env, { isTab: false });
+  const core = new ChatCore(env, { isTab: false, retryMs: 20 });
   cores.push(core);
   core.attach((m) => posted.push(JSON.parse(JSON.stringify(m)) as HostToWebview));
   const state = (): UiState => (posted.filter((m) => m.type === 'state').at(-1) as { state: UiState }).state;
-  return { core, posted, state, opened, external, getToken: () => token };
+  return { core, posted, state, opened, external, getToken: () => token, setToken: (t: string | undefined) => { token = t; }, activity };
 }
 
 async function connectAndBind(h: ReturnType<typeof harness>) {
@@ -218,5 +219,115 @@ describe('ChatCore', () => {
     await until(() => h.state().chat?.status === 'idle');
     await h.core.handle({ type: 'send', requestId: 2, text: 'again' });
     await until(() => h.posted.some((m) => m.type === 'sendResult' && m.requestId === 2 && m.ok));
+  });
+});
+
+const items = (h: ReturnType<typeof harness>, type: string) => h.posted.flatMap((m) => (m.type === 'items' ? m.items.filter((i) => i.type === type) : []));
+const openStreams = () => [...mock.streams.values()].reduce((n, set) => n + set.size, 0);
+const paths = (p: string) => mock.requests.filter((r) => r.path === p).length;
+
+describe('ChatCore connection', () => {
+  it('reopens the open chat stream after a revoked editor reconnects', async () => {
+    const h = harness();
+    await connectAndBind(h);
+    await h.core.handle({ type: 'send', requestId: 1, text: 'before' });
+    await until(() => items(h, 'turn_end').length === 1);
+    mock.tokens.clear();
+    mock.dropStreams();
+    await until(() => h.state().unauthorized);
+    const shown = h.activity.at(-1);
+    await h.core.handle({ type: 'action', action: 'reconnect' });
+    await until(() => h.state().phase.kind === 'ready' && !h.state().unauthorized);
+    await h.core.handle({ type: 'send', requestId: 2, text: 'after' });
+    await until(() => items(h, 'turn_end').length === 2, 3_000);
+    expect(shown).toBe('offline');
+  });
+
+  it('disconnect closes the stream, and connecting again resumes the chat', async () => {
+    const h = harness();
+    await connectAndBind(h);
+    await h.core.handle({ type: 'send', requestId: 1, text: 'one' });
+    await until(() => items(h, 'turn_end').length === 1);
+    h.setToken(undefined);
+    await h.core.disconnect();
+    expect(h.state().phase.kind).toBe('connect');
+    await until(() => openStreams() === 0, 1_000);
+    await h.core.handle({ type: 'action', action: 'connect' });
+    await until(() => h.state().phase.kind === 'ready' && h.state().connection === 'open', 3_000);
+  });
+
+  it('disconnect while pairing cancels the pairing', async () => {
+    const h = harness({ approve: false });
+    await h.core.handle({ type: 'ready' });
+    const pairing = h.core.handle({ type: 'action', action: 'connect' });
+    await until(() => h.state().phase.kind === 'pairing');
+    await h.core.disconnect();
+    await pairing;
+    mock.approveAll();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(h.getToken()).toBeUndefined();
+    expect(h.state().phase.kind).toBe('connect');
+  });
+
+  it('a panel waiting to connect picks up a token another panel or window stored', async () => {
+    const h = harness();
+    mock.addRepo(repo);
+    await h.core.handle({ type: 'ready' });
+    expect(h.state().phase.kind).toBe('connect');
+    h.setToken(mock.issueToken());
+    await h.core.credentialsChanged();
+    expect(h.state().phase.kind).toBe('ready');
+    h.setToken(undefined);
+    await h.core.credentialsChanged();
+    expect(h.state().phase.kind).toBe('connect');
+  });
+
+  it('Connect does not pair again when the editor is already connected', async () => {
+    const h = harness();
+    await connectAndBind(h);
+    const before = paths('/api/client/pair');
+    await h.core.handle({ type: 'action', action: 'connect' });
+    expect(paths('/api/client/pair')).toBe(before);
+    expect(h.state().phase.kind).toBe('ready');
+
+    // The palette command on a panel that has not looked for the server yet.
+    const late = harness();
+    late.setToken(h.getToken());
+    await late.core.handle({ type: 'action', action: 'connect' });
+    expect(paths('/api/client/pair')).toBe(before);
+    expect(late.state().phase.kind).toBe('ready');
+  });
+
+  it('an older pairing attempt or a refresh does not hide the code of the current one', async () => {
+    const h = harness({ approve: false });
+    await h.core.handle({ type: 'ready' });
+    const first = h.core.handle({ type: 'action', action: 'connect' });
+    await until(() => h.state().phase.kind === 'pairing');
+    const second = h.core.handle({ type: 'action', action: 'connect' });
+    await first;
+    await until(() => mock.pairings.size === 2 && h.state().phase.kind === 'pairing');
+    const code = [...mock.pairings.values()].at(-1)!.code;
+    await h.core.refresh(false);
+    expect(h.state().phase).toMatchObject({ kind: 'pairing', code });
+    await h.core.handle({ type: 'action', action: 'cancelPairing' });
+    await second;
+    expect(h.state().phase.kind).toBe('connect');
+  });
+
+  it('recovers by itself when the worker is not up yet, instead of staying on the pairing code', async () => {
+    const h = harness();
+    mock.addRepo(repo);
+    mock.failNext('/api/client/repos/match', 503, 2);
+    await h.core.handle({ type: 'ready' });
+    await h.core.handle({ type: 'action', action: 'connect' });
+    expect(h.state().phase.kind).toBe('offline');
+    await until(() => h.state().phase.kind === 'ready', 3_000);
+  });
+
+  it('sends the first message as the hint the task key is named after', async () => {
+    const h = harness();
+    await connectAndBind(h);
+    await h.core.handle({ type: 'send', requestId: 1, text: 'Fix the login page' });
+    expect(mock.requests.find((r) => r.path === '/api/client/chats' && r.method === 'POST')?.body).toMatchObject({ title_hint: 'Fix the login page' });
   });
 });

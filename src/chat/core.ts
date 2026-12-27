@@ -81,7 +81,12 @@ export interface CoreInit {
   isTab: boolean;
   chatId?: string;
   repoPath?: string;
+  /** Milliseconds before a failed load is tried again. */
+  retryMs?: number;
 }
+
+/** How often a load is tried again when the server answers but is not ready. */
+const MAX_LOAD_RETRIES = 10;
 
 const NO_FEATURES: Record<ProFeature, boolean> = {
   subscription_billing: false,
@@ -163,6 +168,9 @@ export class ChatCore {
   private pairAbort: AbortController | undefined;
   private approveUrl: string | undefined;
   private generation = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private retries = 0;
+  private readonly retryMs: number;
   private disposed = false;
   private fileCache: { at: number; root: string; files: string[] } | undefined;
   private fixedChatId: string | undefined;
@@ -174,6 +182,7 @@ export class ChatCore {
     init: CoreInit,
   ) {
     this.isTab = init.isTab;
+    this.retryMs = init.retryMs ?? 3_000;
     this.fixedChatId = init.chatId;
     this.fixedRepoPath = init.repoPath;
   }
@@ -200,6 +209,7 @@ export class ChatCore {
 
   dispose(): void {
     this.disposed = true;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
     this.env.report('offline');
     this.pairAbort?.abort();
     this.stream?.dispose();
@@ -317,6 +327,11 @@ export class ChatCore {
 
   /** Finds or starts DevAgentForce, checks the connection and binds the repository. */
   async refresh(start: boolean): Promise<void> {
+    // The pairing code stays on screen until the user decides; `connect`
+    // refreshes afterwards.
+    if (this.pairAbort) return;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
     const gen = ++this.generation;
     const stale = () => gen !== this.generation || this.disposed;
     this.error = null;
@@ -342,6 +357,8 @@ export class ChatCore {
 
     if (!(await this.env.hasToken(backend.client))) {
       if (stale()) return;
+      this.unauthorized = false;
+      this.stopStream();
       return this.setPhase({ kind: 'connect', reconnect: false });
     }
     try {
@@ -378,13 +395,15 @@ export class ChatCore {
       this.chats = await backend.client.listChats(binding.repo.id);
       if (stale()) return;
       if (repoChanged || !this.chat) await this.restoreChat();
-      else if (this.chat && this.stream && this.streamOrigin !== backend.client.origin) {
-        // DevAgentForce came back on another address: the open stream would
-        // keep retrying the old one until it failed.
+      else if (!this.stream?.active || this.streamOrigin !== backend.client.origin) {
+        // The stream ended (the editor was disconnected or revoked), or
+        // DevAgentForce came back on another address, where the open stream
+        // would keep retrying the old one.
         this.stopStream();
         this.openStream(this.chat);
       }
       if (stale()) return;
+      this.retries = 0;
       this.setPhase({ kind: 'ready' });
       void this.updateAutoChip();
       this.post?.({ type: 'draft', text: this.env.storageGet<string>(this.draftKey()) ?? '' });
@@ -404,7 +423,29 @@ export class ChatCore {
     }
     if (err instanceof OfflineError) return this.setPhase({ kind: 'offline', message: err.message });
     this.fail(err);
-    if (this.phase.kind === 'loading' || this.phase.kind === 'starting') this.setPhase({ kind: 'offline', message: this.error ?? 'DevAgentForce did not answer.' });
+    // A panel that was not ready has nothing else to show, whatever it showed before.
+    if (this.phase.kind !== 'ready') this.setPhase({ kind: 'offline', message: this.error ?? 'DevAgentForce did not answer.' });
+    if (err instanceof ApiError && err.isTransient && this.retries < MAX_LOAD_RETRIES) {
+      // The web tier answers before the worker does while DevAgentForce starts.
+      this.retries++;
+      this.retryTimer = setTimeout(() => void this.refresh(false), Math.max(this.retryMs, err.retryAfterMs ?? 0));
+    }
+  }
+
+  /** This or another window stored or removed the editor token. */
+  async credentialsChanged(): Promise<void> {
+    if (this.disposed || this.pairAbort || !this.client) return;
+    const connected = await this.env.hasToken(this.client);
+    const waiting = this.unauthorized || this.phase.kind === 'connect' || this.phase.kind === 'pair_failed';
+    if (connected === waiting) await this.refresh(false);
+  }
+
+  /** The user disconnected: stop pairing and streaming, and offer Connect. */
+  async disconnect(): Promise<void> {
+    this.pairAbort?.abort();
+    this.pairAbort = undefined;
+    this.stopStream();
+    await this.refresh(false);
   }
 
   private async loadStatus(): Promise<void> {
@@ -464,9 +505,11 @@ export class ChatCore {
   // ---------------------------------------------------------------- connect
 
   private async connect(): Promise<void> {
-    if (!this.client) {
+    const asked = this.unauthorized || this.phase.kind === 'connect' || this.phase.kind === 'pair_failed' || this.phase.kind === 'pairing';
+    if (!this.client || !asked) {
+      // Nobody asked to pair yet: look first, the editor may be connected already.
       await this.refresh(true);
-      if (!this.client) return;
+      if (!this.client || (this.phase as Phase).kind !== 'connect') return;
     }
     this.pairAbort?.abort();
     const ctrl = new AbortController();
@@ -475,27 +518,32 @@ export class ChatCore {
       const outcome = await this.env.pair(
         this.client,
         (code, approveUrl) => {
+          if (this.pairAbort !== ctrl) return;
           this.approveUrl = isLoopbackUrl(approveUrl) ? approveUrl : undefined;
           this.setPhase({ kind: 'pairing', code, approveUrl: this.approveUrl ?? '' });
         },
         ctrl.signal,
       );
+      // A newer attempt or a disconnect took over; it owns the panel now.
+      if (this.pairAbort !== ctrl) return;
+      this.pairAbort = undefined;
       if (ctrl.signal.aborted || outcome.kind === 'cancelled') return this.setPhase({ kind: 'connect', reconnect: this.unauthorized });
       if (outcome.kind === 'denied') return this.setPhase({ kind: 'pair_failed', reason: 'The connection was denied in DevAgentForce.' });
       if (outcome.kind === 'expired') return this.setPhase({ kind: 'pair_failed', reason: 'The code expired before it was approved.' });
-      this.unauthorized = false;
-      await this.refresh(true);
     } catch (err) {
+      if (this.pairAbort !== ctrl) return;
+      this.pairAbort = undefined;
       if (err instanceof RoutesMissingError) return this.handleLoadError(err);
-      this.setPhase({ kind: 'pair_failed', reason: err instanceof Error ? err.message : String(err) });
-    } finally {
-      if (this.pairAbort === ctrl) this.pairAbort = undefined;
+      return this.setPhase({ kind: 'pair_failed', reason: err instanceof Error ? err.message : String(err) });
     }
+    this.unauthorized = false;
+    await this.refresh(true);
   }
 
   private markUnauthorized(): void {
     this.unauthorized = true;
     this.error = 'DevAgentForce no longer accepts this editor. Reconnect to continue; your message is kept.';
+    this.reportActivity();
     this.emitState();
   }
 
@@ -617,6 +665,7 @@ export class ChatCore {
       onConnection: (state) => {
         if (this.stream !== stream) return;
         this.connection = state;
+        this.reportActivity();
         this.emitState();
       },
       onFatal: (err) => {
@@ -688,7 +737,7 @@ export class ChatCore {
         const selection = this.selectionBody(opt?.selection);
         const reuse = this.emptyChat && String(this.emptyChat.repo_id) === String(repo.id) ? this.emptyChat : undefined;
         this.emptyChat = undefined;
-        const c = reuse ? await client.updateChat(reuse.id, selection) : await client.createChat(repo.id, selection);
+        const c = reuse ? await client.updateChat(reuse.id, selection) : await client.createChat(repo.id, selection, text);
         created = c;
         this.chats = this.chats.filter((x) => String(x.id) !== String(c.id));
         this.chats.unshift(c);
@@ -893,7 +942,7 @@ export class ChatCore {
   }
 
   private reportActivity(): void {
-    if (this.phase.kind !== 'ready') return this.env.report('offline');
+    if (this.phase.kind !== 'ready' || this.unauthorized || this.connection === 'offline') return this.env.report('offline');
     if (!this.chat) return this.env.report('connected');
     if (this.chat.status === 'queued') return this.env.report('waiting');
     if (this.chat.status === 'running' || this.chat.status === 'stopping') return this.env.report('working');

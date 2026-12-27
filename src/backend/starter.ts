@@ -1,6 +1,6 @@
 import { launchCommand } from './discovery';
 
-export type StartResult = { ok: true } | { ok: false; reason: string };
+export type StartResult = { ok: true; /** Set when it answers on another address than the one asked for. */ url?: string } | { ok: false; reason: string };
 
 export interface ChildLike {
   on(event: 'error', cb: (err: Error) => void): unknown;
@@ -13,6 +13,8 @@ export interface StarterDeps {
   /** Spawns detached, with no shell. */
   spawn(command: string, args: string[]): ChildLike;
   ping(url: string): Promise<boolean>;
+  /** Where it answers instead, when it started on another port than expected. */
+  findElsewhere?(url: string): Promise<string | null>;
   /** Cross-window lock. Returns a release function, or null when another window holds it. */
   tryLock(): Promise<(() => Promise<void>) | null>;
   sleep(ms: number): Promise<void>;
@@ -72,6 +74,11 @@ export class Starter {
         if (await d.ping(url)) {
           d.log('DevAgentForce answers.');
           return { ok: true };
+        }
+        const elsewhere = await d.findElsewhere?.(url);
+        if (elsewhere) {
+          d.log(`DevAgentForce answers at ${elsewhere}.`);
+          return { ok: true, url: elsewhere };
         }
         if (spawnError) return { ok: false, reason: `Could not run the launcher: ${spawnError}` };
         if (typeof exitCode === 'number' && exitCode !== 0) {

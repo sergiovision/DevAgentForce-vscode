@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { promises as fs, openSync, closeSync } from 'node:fs';
+import { promises as fs, openSync, closeSync, mkdirSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -8,7 +8,7 @@ import type { BackendResult } from '../chat/core';
 import { machineSettings } from '../config';
 import type { Logger } from '../log';
 import type { TokenStore } from '../pairing/tokenStore';
-import { discover, type DiscoveryEnv } from './discovery';
+import { discover, recordedUrl, type DiscoveryEnv } from './discovery';
 import { tryFileLock } from './lock';
 import { Starter } from './starter';
 
@@ -29,7 +29,7 @@ export class Backend {
       spawn: (command, args) => {
         let fd: number | 'ignore' = 'ignore';
         try {
-          void fs.mkdir(logDir, { recursive: true });
+          mkdirSync(logDir, { recursive: true });
           fd = openSync(this.launcherLog, 'a');
         } catch {
           fd = 'ignore';
@@ -41,6 +41,12 @@ export class Backend {
         }
       },
       ping: (url) => new ApiClient({ baseUrl: url }).ping(),
+      // The port may have been changed since launcher.json was written; the
+      // launcher records the one it uses now.
+      findElsewhere: async (url) => {
+        const recorded = await recordedUrl(this.discoveryEnv());
+        return recorded && recorded !== url && (await new ApiClient({ baseUrl: recorded }).ping()) ? recorded : null;
+      },
       tryLock: () => tryFileLock(path.join(os.tmpdir(), 'devagentforce-vscode-start.lock')),
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
       now: Date.now,
@@ -108,6 +114,6 @@ export class Backend {
       });
       return { kind: 'start_failed', reason: result.reason };
     }
-    return { kind: 'ready', client: this.makeClient(found.url) };
+    return { kind: 'ready', client: this.makeClient(result.url ?? found.url) };
   }
 }

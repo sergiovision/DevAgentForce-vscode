@@ -17,13 +17,15 @@ export interface TestingApi {
 
 export function activate(context: vscode.ExtensionContext): { testing?: TestingApi } {
   const log = new Logger();
-  const tokens = new TokenStore(context.secrets);
+  const cores = new Set<ChatCore>();
+  const tokens = new TokenStore(context.secrets, () => {
+    for (const c of cores) void c.credentialsChanged();
+  });
   const backend = new Backend(tokens, log, context.logUri.fsPath);
   const repos = new RepoService(context.workspaceState);
   const status = new StatusBar();
   context.subscriptions.push(log, status);
 
-  const cores = new Set<ChatCore>();
   let active: ChatCore | undefined;
   const registry: CoreRegistry = {
     add: (c) => cores.add(c),
@@ -117,7 +119,7 @@ export function activate(context: vscode.ExtensionContext): { testing?: TestingA
   cmd('disconnect', async () => {
     await tokens.clear();
     log.info('Disconnected: the editor token was removed from this machine.');
-    refreshAll(false);
+    for (const c of cores) void c.disconnect();
   });
   cmd('start', async () => {
     if (!target()) await focusView();

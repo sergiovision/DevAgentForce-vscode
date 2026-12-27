@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Connection fixes.
+
+- A chat streams again after you reconnect. Before, a revoked or disconnected editor got no more replies until the panel was reloaded.
+- **Disconnect** closes the open streams and cancels a pairing that is waiting. **Connect** no longer pairs again when the editor is already connected.
+- Connecting in one panel or window connects the others that wait for it.
+- Pairing survives a rate limit or a short server error, and an older attempt or a settings change no longer hides the code.
+- The panel recovers by itself while DevAgentForce is still starting, and reconnects at once when the window gets focus.
+- Finds DevAgentForce when it starts on another port, ignores other programs on its port, and gives up on a server that never answers.
+- The status bar shows offline when the editor is not accepted or the stream is down.
+- Task keys are named after the first message (`VSC-DAF-C-FIX-LOGIN-1`). Needs a DevAgentForce with the same change; older ones ignore it.
+
 ## 0.1.0 — unreleased
 
 First version.

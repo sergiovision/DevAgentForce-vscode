@@ -80,6 +80,7 @@ export class MockDevAgentForce {
   streams = new Map<string, Set<ServerResponse>>();
   workerOk = true;
   requests: { method: string; path: string; auth: string | undefined; body: unknown }[] = [];
+  private faults: { match: string | RegExp; status: number; left: number; headers: Record<string, string> }[] = [];
   private nextId = 1;
   private seqs = new Map<string, number>();
   private pingTimer: ReturnType<typeof setInterval> | undefined;
@@ -135,6 +136,11 @@ export class MockDevAgentForce {
     for (const p of this.pairings.values()) if (p.status === 'pending') p.status = 'approved';
   }
 
+  /** The next `times` requests to `match` answer `status` instead. */
+  failNext(match: string | RegExp, status: number, times = 1, headers: Record<string, string> = {}): void {
+    this.faults.push({ match, status, left: times, headers });
+  }
+
   dropStreams(): void {
     for (const set of this.streams.values()) for (const res of set) res.destroy();
     this.streams.clear();
@@ -158,6 +164,12 @@ export class MockDevAgentForce {
       return this.json(res, 200, { web: { semver: '2.0.0-mock', edition: this.opts.edition } });
     }
     if (p.startsWith('/__mock/')) return this.control(p, body, res);
+    const fault = this.faults.find((f) => f.left > 0 && (typeof f.match === 'string' ? f.match === p : f.match.test(p)));
+    if (fault) {
+      fault.left--;
+      for (const [k, v] of Object.entries(fault.headers)) res.setHeader(k, v);
+      return this.err(res, fault.status, fault.status === 429 ? 'rate_limited' : 'worker_unavailable', 'Injected fault.');
+    }
     if (this.opts.noEditorRoutes && p.startsWith('/api/client/')) {
       res.writeHead(404, { 'content-type': 'text/html' });
       res.end('<!doctype html><title>404</title>');

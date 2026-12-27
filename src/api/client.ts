@@ -59,15 +59,21 @@ export class ApiClient {
     this.timeoutMs = init.timeoutMs ?? 15_000;
   }
 
-  /** `GET /api/version`, no token. Resolves true when the service answers. */
-  async ping(timeoutMs = 2_000): Promise<boolean> {
+  /**
+   * `GET /api/version`, no token. Resolves true when DevAgentForce answers,
+   * and not when another program happens to listen on the port. The web tier
+   * itself waits up to 5 s for a busy worker before it answers.
+   */
+  async ping(timeoutMs = 6_000): Promise<boolean> {
     try {
       const res = await this.fetchImpl(`${this.origin}/api/version`, {
         method: 'GET',
         signal: AbortSignal.timeout(timeoutMs),
         redirect: 'error',
       });
-      return res.ok;
+      if (!res.ok) return false;
+      const body = (await res.json()) as { web?: unknown } | null;
+      return typeof body?.web === 'object' && body.web !== null;
     } catch {
       return false;
     }
@@ -84,7 +90,7 @@ export class ApiClient {
     if (res.status === 403) return { status: 'denied' };
     if (res.status === 410) return { status: 'expired' };
     if (res.ok) {
-      const body = (await res.json()) as { token?: unknown };
+      const body = await readJson<{ token?: unknown }>(res);
       if (typeof body.token === 'string' && body.token) return { status: 'approved', token: body.token };
       throw new ApiError(res.status, 'invalid', 'The pairing answer had no token.');
     }
@@ -107,8 +113,11 @@ export class ApiClient {
   async listChats(repoId: string | number): Promise<Chat[]> {
     return (await this.json<{ chats: Chat[] }>('GET', `/api/client/chats?repo_id=${enc(String(repoId))}`)).chats;
   }
-  async createChat(repoId: string | number, settings: ChatSettings = {}): Promise<Chat> {
-    return (await this.json<{ chat: Chat }>('POST', '/api/client/chats', { repo_id: wireId(repoId), ...wireSettings(settings) })).chat;
+  /** `titleHint` is the first message: DevAgentForce names the chat's task key after it. */
+  async createChat(repoId: string | number, settings: ChatSettings = {}, titleHint = ''): Promise<Chat> {
+    const hint = titleHint.trim().slice(0, 200);
+    const body = { repo_id: wireId(repoId), ...wireSettings(settings), ...(hint ? { title_hint: hint } : {}) };
+    return (await this.json<{ chat: Chat }>('POST', '/api/client/chats', body)).chat;
   }
   async getChat(id: string | number): Promise<Chat> {
     return (await this.json<{ chat: Chat }>('GET', `/api/client/chats/${enc(String(id))}`)).chat;
@@ -121,7 +130,7 @@ export class ApiClient {
     form.append('file', new Blob([bytes as BlobPart], { type: mime }), name);
     const res = await this.send('POST', `/api/client/chats/${enc(String(id))}/attachments`, form, true, 60_000);
     if (!res.ok) throw await toError(res);
-    return (await res.json()) as { attachment_id: string; name: string };
+    return readJson<{ attachment_id: string; name: string }>(res);
   }
   sendMessage(id: string | number, body: SendMessageBody): Promise<SendMessageResponse> {
     return this.json('POST', `/api/client/chats/${enc(String(id))}/messages`, body);
@@ -155,8 +164,7 @@ export class ApiClient {
   private async json<T>(method: string, path: string, body?: unknown, auth = true): Promise<T> {
     const res = await this.raw(method, path, body, auth);
     if (!res.ok) throw await toError(res);
-    const text = await res.text();
-    return (text ? JSON.parse(text) : {}) as T;
+    return readJson<T>(res);
   }
 
   private raw(method: string, path: string, body: unknown, auth: boolean): Promise<Response> {
@@ -186,6 +194,21 @@ export class ApiClient {
   }
 }
 
+/** The body of a successful answer. A connection lost halfway counts as offline. */
+async function readJson<T>(res: Response): Promise<T> {
+  let text: string;
+  try {
+    text = await res.text();
+  } catch {
+    throw new OfflineError();
+  }
+  try {
+    return (text ? JSON.parse(text) : {}) as T;
+  } catch {
+    throw new ApiError(res.status, 'invalid', 'DevAgentForce sent an answer this extension cannot read.');
+  }
+}
+
 export async function toError(res: Response): Promise<ApiError> {
   let parsed: { error?: unknown; code?: unknown; hint?: unknown } | undefined;
   try {
@@ -198,5 +221,10 @@ export async function toError(res: Response): Promise<ApiError> {
   if (!code && (res.status === 404 || res.status === 405)) return new RoutesMissingError();
   const message = typeof parsed?.error === 'string' ? parsed.error : `DevAgentForce answered ${res.status}.`;
   const hint = typeof parsed?.hint === 'string' ? parsed.hint : undefined;
-  return new ApiError(res.status, code ?? (res.status === 401 ? 'unauthorized' : 'http_error'), message, hint);
+  return new ApiError(res.status, code ?? (res.status === 401 ? 'unauthorized' : 'http_error'), message, hint, retryAfter(res));
+}
+
+function retryAfter(res: Response): number | undefined {
+  const seconds = Number(res.headers.get('retry-after') ?? NaN);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1_000 : undefined;
 }

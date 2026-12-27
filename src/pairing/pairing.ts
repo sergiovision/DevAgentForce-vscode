@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { ApiClient } from '../api/client';
+import { ApiError, OfflineError } from '../api/errors';
 
 export function base64url(buf: Buffer): string {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -30,11 +31,13 @@ export interface PairOptions {
 
 const defaultSleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
-    const t = setTimeout(resolve, ms);
-    signal.addEventListener('abort', () => {
+    const done = () => {
       clearTimeout(t);
+      signal.removeEventListener('abort', done);
       resolve();
-    });
+    };
+    const t = setTimeout(done, ms);
+    signal.addEventListener('abort', done);
   });
 
 /**
@@ -50,17 +53,24 @@ export async function pair(client: ApiClient, opts: PairOptions): Promise<PairOu
   const started = await client.startPairing(opts.clientName, challengeFor(verifier));
   opts.onCode(started.code, started.approve_url, started.expires_at);
   const expires = Date.parse(started.expires_at);
+  let wait = interval;
   for (;;) {
     if (opts.signal.aborted) return { kind: 'cancelled' };
-    await sleep(interval, opts.signal);
+    await sleep(wait, opts.signal);
+    wait = interval;
     if (opts.signal.aborted) return { kind: 'cancelled' };
     let r;
     try {
       r = await client.claimPairing(started.pair_id, verifier);
     } catch (err) {
-      // A brief outage while waiting is not fatal; the deadline still applies.
+      // A brief outage, a rate limit or a server error while waiting is not
+      // fatal; the deadline still applies.
       if (Number.isFinite(expires) && now() > expires) return { kind: 'expired' };
-      if (err instanceof Error && err.name === 'OfflineError') continue;
+      if (err instanceof OfflineError) continue;
+      if (err instanceof ApiError && err.isTransient) {
+        wait = Math.max(interval, err.retryAfterMs ?? 0);
+        continue;
+      }
       throw err;
     }
     if (r.status === 'approved') return { kind: 'approved', token: r.token };

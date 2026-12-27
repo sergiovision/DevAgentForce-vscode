@@ -50,6 +50,8 @@ export class ChatStream {
   private readonly seen = new Map<string, number>();
   private readonly stopper = new AbortController();
   private current: AbortController | undefined;
+  /** Ends the wait before the next attempt. */
+  private wake: AbortController | undefined;
   private running = false;
   private readonly backoff: number[];
   private readonly idleTimeoutMs: number;
@@ -76,15 +78,21 @@ export class ChatStream {
     return this.stopper.signal.aborted;
   }
 
+  /** False once the stream ended for good: disposed, or a failure that retrying cannot fix. */
+  get active(): boolean {
+    return this.running && !this.disposed;
+  }
+
   start(): Promise<void> {
     if (this.running) return Promise.resolve();
     this.running = true;
     return this.loop();
   }
 
-  /** Drop the current connection and reconnect now (for example after the window regains focus). */
+  /** Drop the current connection, or the wait for the next one, and reconnect now (for example after the window regains focus). */
   kick(): void {
     this.current?.abort();
+    this.wake?.abort();
   }
 
   dispose(): void {
@@ -103,8 +111,8 @@ export class ChatStream {
       } catch (err) {
         if (this.disposed) break;
         if (err instanceof ApiError && isFatal(err)) {
-          this.handlers.onFatal(err);
           this.running = false;
+          this.handlers.onFatal(err);
           return;
         }
       }
@@ -113,7 +121,9 @@ export class ChatStream {
       const delay = this.backoff[Math.min(failures, this.backoff.length - 1)] ?? 1_000;
       if (failures >= 2) this.handlers.onConnection('offline');
       else if (!opened) this.handlers.onConnection('reconnecting');
-      await this.sleep(delay, this.stopper.signal);
+      this.wake = new AbortController();
+      await this.sleep(delay, AbortSignal.any([this.stopper.signal, this.wake.signal]));
+      this.wake = undefined;
     }
     this.running = false;
   }
@@ -126,19 +136,28 @@ export class ChatStream {
   private async connectOnce(): Promise<boolean> {
     const ctrl = new AbortController();
     this.current = ctrl;
-    const res = await this.client.openStream(this.chatId, this.seq, ctrl.signal);
-    if (!res.body) throw new Error('empty stream');
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      if (idle) clearTimeout(idle);
+      idle = setTimeout(() => ctrl.abort(), this.idleTimeoutMs);
+    };
+    // Armed before the request: a server that accepts it and never answers
+    // would otherwise hold the stream in "connecting".
+    arm();
+    let res: Response;
+    try {
+      res = await this.client.openStream(this.chatId, this.seq, ctrl.signal);
+      if (!res.body) throw new Error('empty stream');
+    } catch (err) {
+      clearTimeout(idle);
+      throw err;
+    }
     this.handlers.onConnected();
     this.handlers.onConnection('open');
 
     const parser = new SseParser();
     const decoder = new TextDecoder();
     const reader = res.body.getReader();
-    let idle: ReturnType<typeof setTimeout> | undefined;
-    const arm = () => {
-      if (idle) clearTimeout(idle);
-      idle = setTimeout(() => ctrl.abort(), this.idleTimeoutMs);
-    };
     arm();
     let healthy = false;
     try {

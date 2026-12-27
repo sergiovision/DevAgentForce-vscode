@@ -4,6 +4,8 @@ export class ApiError extends Error {
     readonly code: string,
     message: string,
     readonly hint?: string,
+    /** How long the server asked to wait (`Retry-After`), in ms. */
+    readonly retryAfterMs?: number,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -11,6 +13,11 @@ export class ApiError extends Error {
 
   get isUnauthorized(): boolean {
     return this.status === 401 || this.code === 'unauthorized';
+  }
+
+  /** The same request may succeed later: a rate limit, or a server that is still starting. */
+  get isTransient(): boolean {
+    return this.status === 429 || this.status >= 500;
   }
 }
 

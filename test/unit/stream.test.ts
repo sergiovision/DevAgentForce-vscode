@@ -165,6 +165,34 @@ describe('ChatStream', () => {
     f.s.dispose();
   });
 
+  it('kick() reconnects at once while waiting out a long backoff', async () => {
+    let calls = 0;
+    const fetchImpl = async (): Promise<Response> => {
+      calls++;
+      throw new TypeError('fetch failed');
+    };
+    const s = new ChatStream(new ApiClient({ baseUrl: 'http://127.0.0.1:1', fetch: fetchImpl }), 1, { onEvent() {}, onConnected() {}, onConnection() {}, onFatal() {} }, { backoff: [60_000] });
+    void s.start();
+    await until(() => calls === 1);
+    await new Promise((r) => setTimeout(r, 20));
+    s.kick();
+    await until(() => calls === 2, 1_000);
+    s.dispose();
+  });
+
+  it('retries when the server accepts the request but never answers', async () => {
+    let calls = 0;
+    const fetchImpl = (_u: string, init?: RequestInit) =>
+      new Promise<Response>((_res, rej) => {
+        calls++;
+        init!.signal!.addEventListener('abort', () => rej(new Error('aborted')));
+      });
+    const s = new ChatStream(new ApiClient({ baseUrl: 'http://127.0.0.1:1', fetch: fetchImpl }), 1, { onEvent() {}, onConnected() {}, onConnection() {}, onFatal() {} }, { backoff: [5], idleTimeoutMs: 30 });
+    void s.start();
+    await until(() => calls >= 2, 1_000);
+    s.dispose();
+  });
+
   it('stops on 401 and reports it', async () => {
     const { client, chat } = await setup();
     mock!.tokens.clear();

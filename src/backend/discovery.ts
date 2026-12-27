@@ -58,6 +58,20 @@ export function parseLauncherFile(text: string): LauncherFile | null {
   }
 }
 
+/** The address in `~/.devagentforce/run/launcher.json`, or null. */
+export async function recordedUrl(env: Pick<DiscoveryEnv, 'platform' | 'home' | 'readFile'>): Promise<string | null> {
+  const file = await readLauncherFile(env);
+  return file?.port ? `http://127.0.0.1:${file.port}` : null;
+}
+
+async function readLauncherFile(env: Pick<DiscoveryEnv, 'platform' | 'home' | 'readFile'>): Promise<LauncherFile | null> {
+  try {
+    return parseLauncherFile(await env.readFile(launcherFilePath(env.home, env.platform === 'win32' ? path.win32 : path.posix)));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Finds DevAgentForce: the configured URL if it answers, else the port and
  * launcher from `~/.devagentforce/run/launcher.json`, else a launcher in a
@@ -67,13 +81,7 @@ export async function discover(configuredUrl: string, launcherSetting: string, e
   const configured = loopbackOrigin(configuredUrl) ?? DEFAULT_URL;
   if (await env.ping(configured)) return { kind: 'running', url: configured };
 
-  let file: LauncherFile | null = null;
-  const pathApi = env.platform === 'win32' ? path.win32 : path.posix;
-  try {
-    file = parseLauncherFile(await env.readFile(launcherFilePath(env.home, pathApi)));
-  } catch {
-    file = null;
-  }
+  const file = await readLauncherFile(env);
   let url = configured;
   if (file?.port) {
     const fromFile = `http://127.0.0.1:${file.port}`;

@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { ApiClient } from '../api/client';
+import { isLoopbackUrl } from '../api/loopback';
 import type { Backend } from '../backend/backend';
 import { coreSettings } from '../config';
 import type { Logger } from '../log';
@@ -69,11 +70,11 @@ export function createEnv(deps: EnvDeps): ChatEnv {
         signal,
         onCode: (code, approveUrl) => {
           onCode(code, approveUrl);
-          if (!deps.testMode) void vscode.env.openExternal(vscode.Uri.parse(approveUrl, true));
+          if (!deps.testMode && isLoopbackUrl(approveUrl)) void vscode.env.openExternal(vscode.Uri.parse(approveUrl, true));
         },
       });
       deps.log.info(`Pairing finished: ${outcome.kind}.`);
-      if (outcome.kind === 'approved') await deps.tokens.set(client.origin, outcome.token);
+      if (outcome.kind === 'approved' && !signal.aborted) await deps.tokens.set(client.origin, outcome.token);
       return outcome;
     },
     forgetToken: () => deps.tokens.clear(),

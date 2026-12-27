@@ -46,6 +46,22 @@ describe('pairing', () => {
     if (result.kind === 'approved') expect(mock.tokens.has(result.token)).toBe(true);
   });
 
+  it('keeps waiting through a rate limit and a server error', async () => {
+    mock = await startMockServer({ autoApprove: true });
+    const claim = /\/claim$/;
+    mock.failNext(claim, 429, 1, { 'Retry-After': '7' });
+    mock.failNext(claim, 503, 1);
+    const waits: number[] = [];
+    const r = await pair(new ApiClient({ baseUrl: mock.url }), {
+      clientName: 'x',
+      signal: new AbortController().signal,
+      onCode: () => undefined,
+      sleep: async (ms) => void waits.push(ms),
+    });
+    expect(r.kind).toBe('approved');
+    expect(waits).toEqual([2_000, 7_000, 2_000]);
+  });
+
   it('reports a denial', async () => {
     mock = await startMockServer();
     const client = new ApiClient({ baseUrl: mock.url });

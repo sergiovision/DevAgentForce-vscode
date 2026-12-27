@@ -127,6 +127,12 @@ describe('Starter', () => {
     expect(spawns).toBe(0);
   });
 
+  it('finds DevAgentForce on the port it really started on', async () => {
+    let polls = 0;
+    const s = new Starter(base({ spawn: () => fakeChild(0), findElsewhere: async () => (++polls > 2 ? 'http://127.0.0.1:3400' : null) }));
+    expect(await s.start('http://127.0.0.1:3200', '/x', () => undefined)).toEqual({ ok: true, url: 'http://127.0.0.1:3400' });
+  });
+
   it('reports a spawn error, a failing exit code and a timeout', async () => {
     expect(await new Starter(base({ spawn: () => fakeChild(undefined, 'EACCES') })).start('u', '/x', () => undefined)).toEqual({ ok: false, reason: 'Could not run the launcher: EACCES' });
     expect(await new Starter(base({ spawn: () => fakeChild(3) })).start('u', '/x', () => undefined)).toEqual({ ok: false, reason: 'The launcher stopped with exit code 3.' });
