@@ -117,6 +117,8 @@ export function activate(context: vscode.ExtensionContext): { testing?: TestingA
     await target()?.handle({ type: 'action', action: 'connect' });
   });
   cmd('disconnect', async () => {
+    // Cancel pairings first, so an approval arriving meanwhile cannot store a new token.
+    for (const c of cores) c.stop();
     await tokens.clear();
     log.info('Disconnected: the editor token was removed from this machine.');
     for (const c of cores) void c.disconnect();

@@ -434,18 +434,34 @@ export class ChatCore {
 
   /** This or another window stored or removed the editor token. */
   async credentialsChanged(): Promise<void> {
-    if (this.disposed || this.pairAbort || !this.client) return;
+    if (this.disposed || !this.client) return;
     const connected = await this.env.hasToken(this.client);
+    if (this.disposed) return;
+    if (this.pairAbort) {
+      // Another panel or window finished pairing: this code is no longer needed.
+      if (!connected) return;
+      this.pairAbort.abort();
+      this.pairAbort = undefined;
+      return this.refresh(false);
+    }
     const waiting = this.unauthorized || this.phase.kind === 'connect' || this.phase.kind === 'pair_failed';
     if (connected === waiting) await this.refresh(false);
   }
 
   /** The user disconnected: stop pairing and streaming, and offer Connect. */
   async disconnect(): Promise<void> {
+    this.stop();
+    await this.refresh(false);
+  }
+
+  /** Cancels pairing, streaming and any refresh in flight, without refreshing. */
+  stop(): void {
     this.pairAbort?.abort();
     this.pairAbort = undefined;
+    this.generation++;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
     this.stopStream();
-    await this.refresh(false);
   }
 
   private async loadStatus(): Promise<void> {
@@ -510,10 +526,19 @@ export class ChatCore {
       // Nobody asked to pair yet: look first, the editor may be connected already.
       await this.refresh(true);
       if (!this.client || (this.phase as Phase).kind !== 'connect') return;
+    } else if (!this.unauthorized && (await this.env.hasToken(this.client))) {
+      // Another panel or window connected the editor meanwhile.
+      this.pairAbort?.abort();
+      this.pairAbort = undefined;
+      return this.refresh(true);
     }
     this.pairAbort?.abort();
     const ctrl = new AbortController();
     this.pairAbort = ctrl;
+    // An older refresh still waiting must not replace the code once it is shown.
+    this.generation++;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
     try {
       const outcome = await this.env.pair(
         this.client,
@@ -537,7 +562,11 @@ export class ChatCore {
       return this.setPhase({ kind: 'pair_failed', reason: err instanceof Error ? err.message : String(err) });
     }
     this.unauthorized = false;
-    await this.refresh(true);
+    try {
+      await this.refresh(true);
+    } catch (err) {
+      this.handleLoadError(err);
+    }
   }
 
   private markUnauthorized(): void {
